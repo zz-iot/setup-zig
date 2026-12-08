@@ -170,8 +170,10 @@ runs:
       if: inputs.cache-build == 'true'
       uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
+        # Top-level entries, so the exclusion applies: a listed directory is
+        # archived whole.
         path: |
-          ${{ steps.resolve.outputs.global_cache }}
+          ${{ steps.resolve.outputs.global_cache }}/*
           !${{ steps.resolve.outputs.global_cache }}/p
         key: setup-zig-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.version }}-${{ steps.resolve.outputs.build_scope }}-${{ github.run_id }}-${{ github.run_attempt }}
         restore-keys: setup-zig-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.version }}-${{ steps.resolve.outputs.build_scope }}-
