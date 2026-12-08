@@ -1,0 +1,104 @@
+name: Test
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    # Weekly, so a change in Zig's downloads or mirrors shows up without a push.
+    - cron: '17 6 * * 1'
+
+permissions:
+  contents: read
+
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
+      - name: Shellcheck
+        run: shellcheck scripts/*.sh
+
+  install:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest, windows-11-arm]
+        version: ['0.17.1', '0.13.0', 'master']
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: zig
+        uses: ./
+        with:
+          version: ${{ matrix.version }}
+      - name: Check the toolchain
+        shell: bash
+        env:
+          EXPECTED: ${{ steps.zig.outputs.version }}
+        run: |
+          test "$(zig version)" = "$EXPECTED"
+          printf 'pub fn main() void {}\n' > hello.zig
+          zig build-obj hello.zig
+
+  version-from-zon:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - id: zig
+        uses: ./
+        with:
+          zon-path: tests/fixture/build.zig.zon
+      - name: Check the version
+        run: test "${{ steps.zig.outputs.version }}" = "0.14.1"
+
+  mirror-fallback:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - id: zig
+        uses: ./
+        with:
+          version: '0.17.1'
+          mirror: https://mirror.invalid/zig
+          cache-toolchain: 'false'
+      - name: Check the toolchain
+        run: test "$(zig version)" = "0.17.1"
+
+  packages:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./
+        with:
+          version: '0.17.1'
+          fetch: tests/fixture
+      - name: Check the package was fetched
+        shell: bash
+        run: ls "$ZIG_GLOBAL_CACHE_DIR/p" | grep -q '^zidl-0.5.4-zig.0.17.1-'
+
+  packages-restored:
+    needs: packages
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: zig
+        uses: ./
+        with:
+          version: '0.17.1'
+      - name: Check the toolchain and package came from the cache
+        shell: bash
+        run: |
+          test "${{ steps.zig.outputs.cache-hit }}" = "true"
+          ls "$ZIG_GLOBAL_CACHE_DIR/p" | grep -q '^zidl-0.5.4-zig.0.17.1-'

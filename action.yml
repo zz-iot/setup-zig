@@ -1,0 +1,148 @@
+name: 'Setup Zig'
+description: 'Install a signature-verified Zig toolchain and cache the packages builds depend on.'
+author: 'zz-iot'
+branding:
+  icon: 'download'
+  color: 'orange'
+
+inputs:
+  version:
+    description: >-
+      Zig version: a release ("0.13.0"), a dev build ("0.16.0-dev.123+abcdef"),
+      "latest", or "master". Empty reads `minimum_zig_version` from
+      build.zig.zon, falling back to "latest".
+    required: false
+    default: ''
+  zon-path:
+    description: 'build.zig.zon read when `version` is empty.'
+    required: false
+    default: 'build.zig.zon'
+  mirror:
+    description: 'Download from this mirror (then ziglang.org) instead of random community mirrors.'
+    required: false
+    default: ''
+  cache-toolchain:
+    description: 'Cache the installed toolchain.'
+    required: false
+    default: 'true'
+  cache-packages:
+    description: >-
+      Cache the packages the repository's build.zig.zon files pin, keyed on
+      their hashes, so builds don't refetch them.
+    required: false
+    default: 'true'
+  fetch:
+    description: >-
+      Directories (one per line) to run `zig build --fetch` in after the cache
+      is restored, retrying failures. Empty fetches nothing here.
+    required: false
+    default: ''
+  fetch-attempts:
+    description: 'Attempts per directory for `fetch`.'
+    required: false
+    default: '3'
+
+outputs:
+  version:
+    description: 'The Zig version installed.'
+    value: ${{ steps.resolve.outputs.version }}
+  zig-dir:
+    description: 'Directory containing the zig executable.'
+    value: ${{ steps.resolve.outputs.install_dir }}
+  cache-hit:
+    description: 'Whether the toolchain came from the cache.'
+    value: ${{ steps.toolchain-cache.outputs.cache-hit == 'true' }}
+
+runs:
+  using: 'composite'
+  steps:
+    - name: Resolve Zig version
+      id: resolve
+      shell: bash
+      env:
+        INPUT_VERSION: ${{ inputs.version }}
+        INPUT_ZON_PATH: ${{ inputs.zon-path }}
+      run: |
+        . "$GITHUB_ACTION_PATH/scripts/python.sh"
+        out=$(run_python "$GITHUB_ACTION_PATH/scripts/resolve.py" "$INPUT_VERSION" "$INPUT_ZON_PATH" "$RUNNER_OS" "$RUNNER_ARCH")
+        printf '%s\n' "$out"
+        printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
+        version=$(printf '%s\n' "$out" | sed -n 's/^version=//p')
+        target=$(printf '%s\n' "$out" | sed -n 's/^target=//p')
+        echo "install_dir=$RUNNER_TOOL_CACHE/setup-zig/$version/$target" >> "$GITHUB_OUTPUT"
+        if [ -z "${ZIG_GLOBAL_CACHE_DIR:-}" ]; then
+          echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zig-global-cache" >> "$GITHUB_ENV"
+          echo "global_cache=$RUNNER_TEMP/zig-global-cache" >> "$GITHUB_OUTPUT"
+        else
+          echo "global_cache=$ZIG_GLOBAL_CACHE_DIR" >> "$GITHUB_OUTPUT"
+        fi
+
+    - name: Restore Zig toolchain
+      id: toolchain-cache
+      if: inputs.cache-toolchain == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.resolve.outputs.install_dir }}
+        key: setup-zig-toolchain-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.version }}
+
+    - name: Install Zig
+      if: steps.toolchain-cache.outputs.cache-hit != 'true'
+      shell: bash
+      env:
+        FILENAME: ${{ steps.resolve.outputs.filename }}
+        URL: ${{ steps.resolve.outputs.url }}
+        INSTALL_DIR: ${{ steps.resolve.outputs.install_dir }}
+        MIRROR: ${{ inputs.mirror }}
+      run: |
+        if [ -x "$INSTALL_DIR/zig" ] || [ -x "$INSTALL_DIR/zig.exe" ]; then
+          echo "Zig is already installed in $INSTALL_DIR"
+        else
+          bash "$GITHUB_ACTION_PATH/scripts/install.sh" "$FILENAME" "$URL" "$INSTALL_DIR" "$MIRROR"
+        fi
+
+    - name: Add Zig to PATH
+      shell: bash
+      env:
+        INSTALL_DIR: ${{ steps.resolve.outputs.install_dir }}
+        VERSION: ${{ steps.resolve.outputs.version }}
+      run: |
+        echo "$INSTALL_DIR" >> "$GITHUB_PATH"
+        actual=$("$INSTALL_DIR/zig" version)
+        if [ "$actual" != "$VERSION" ]; then
+          echo "::error::Installed zig reports $actual, expected $VERSION."
+          exit 1
+        fi
+        echo "Zig $actual"
+
+    - name: Compute package cache key
+      id: packages
+      if: inputs.cache-packages == 'true'
+      shell: bash
+      run: |
+        . "$GITHUB_ACTION_PATH/scripts/python.sh"
+        echo "key=$(run_python "$GITHUB_ACTION_PATH/scripts/package_key.py" "$GITHUB_WORKSPACE")" >> "$GITHUB_OUTPUT"
+
+    - name: Restore Zig packages
+      if: inputs.cache-packages == 'true' && steps.packages.outputs.key != 'none'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.resolve.outputs.global_cache }}/p
+        key: setup-zig-packages-v1-${{ runner.os }}-${{ steps.packages.outputs.key }}
+        restore-keys: setup-zig-packages-v1-${{ runner.os }}-
+
+    - name: Fetch dependencies
+      if: inputs.fetch != ''
+      shell: bash
+      env:
+        FETCH_ARGS: ${{ steps.resolve.outputs.fetch_args }}
+        ATTEMPTS: ${{ inputs.fetch-attempts }}
+        DIRS: ${{ inputs.fetch }}
+      run: |
+        dirs=()
+        while IFS= read -r d; do
+          d=$(printf '%s' "$d" | sed 's/^[[:space:]]*//; s/[[:space:]]*$//')
+          [ -n "$d" ] && dirs+=("$d")
+        done <<EOF
+        $DIRS
+        EOF
+        bash "$GITHUB_ACTION_PATH/scripts/fetch.sh" "$FETCH_ARGS" "$ATTEMPTS" "${dirs[@]}"
