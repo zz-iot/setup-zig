@@ -1,3 +1,4 @@
+# shellcheck shell=bash
 # Sourced by the action's scripts: defines run_python, which runs a working
 # Python 3 (python3, python, or the Windows `py -3` launcher).
 _setup_zig_python=()

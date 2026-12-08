@@ -15,7 +15,7 @@ install_dir=$3
 mirror=${4:-}
 
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
-# shellcheck source=python.sh
+# shellcheck source=scripts/python.sh
 . "$here/python.sh"
 
 zsf_key=RWSGOq2NVecA2UPNdBUZykf1CCb147pkmdtYxgb3Ti+JO/wCYvhbAb/U
