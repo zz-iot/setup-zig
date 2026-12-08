@@ -9,6 +9,7 @@ import unittest
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "scripts"))
 
+import build_cache  # noqa: E402
 import minisign_verify as mv  # noqa: E402
 import package_key  # noqa: E402
 import resolve  # noqa: E402
@@ -177,6 +178,56 @@ class PackageKeyTest(unittest.TestCase):
             self.assertEqual(package_key.package_hashes(d), ["a-1", "b-1"])
             self.write(d, "build.zig.zon", '.{ .version = "2.0.0", .dependencies = .{ .a = .{ .hash = "a-1" } } }')
             self.assertEqual(package_key.package_hashes(d), ["a-1", "b-1"])
+
+
+class BuildCacheTest(unittest.TestCase):
+    def test_scope_separates_jobs_and_matrix_entries(self):
+        a = build_cache.scope("CI", "test", '{"os": "ubuntu-latest"}')
+        self.assertEqual(a, build_cache.scope("CI", "test", '{"os": "ubuntu-latest"}'))
+        self.assertTrue(a.startswith("test-"))
+        others = {
+            build_cache.scope("CI", "test", '{"os": "windows-latest"}'),
+            build_cache.scope("CI", "lint", '{"os": "ubuntu-latest"}'),
+            build_cache.scope("Release", "test", '{"os": "ubuntu-latest"}'),
+        }
+        self.assertNotIn(a, others)
+        self.assertEqual(len(others), 3)
+
+    def test_scope_sanitizes_the_job_name(self):
+        self.assertTrue(build_cache.scope("CI", "a b/c", "null").startswith("a_b_c-"))
+
+    def _populate(self, root):
+        os.makedirs(os.path.join(root, "o", "abc"))
+        os.makedirs(os.path.join(root, "p"))
+        with open(os.path.join(root, "o", "abc", "big"), "wb") as f:
+            f.write(b"x" * (2 * 1024 * 1024))
+        with open(os.path.join(root, "p", "pkg.tar.gz"), "wb") as f:
+            f.write(b"y" * (4 * 1024 * 1024))
+        with open(os.path.join(root, "h"), "wb") as f:
+            f.write(b"z")
+
+    def test_trim_clears_all_but_packages_over_the_limit(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._populate(root)
+            size, cleared = build_cache.trim(root, 1)
+            self.assertTrue(cleared)
+            self.assertEqual(size, 2 * 1024 * 1024 + 1)
+            self.assertEqual(os.listdir(root), ["p"])
+            self.assertTrue(os.path.exists(os.path.join(root, "p", "pkg.tar.gz")))
+
+    def test_trim_keeps_a_cache_within_the_limit(self):
+        # Packages don't count: 2 MiB of build output fits under 3 MiB.
+        with tempfile.TemporaryDirectory() as root:
+            self._populate(root)
+            _, cleared = build_cache.trim(root, 3)
+            self.assertFalse(cleared)
+            self.assertEqual(sorted(os.listdir(root)), ["h", "o", "p"])
+
+    def test_zero_limit_never_trims(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._populate(root)
+            self.assertFalse(build_cache.trim(root, 0)[1])
+            self.assertEqual(sorted(os.listdir(root)), ["h", "o", "p"])
 
 
 if __name__ == "__main__":
