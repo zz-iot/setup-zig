@@ -102,3 +102,67 @@ jobs:
         run: |
           test "${{ steps.zig.outputs.cache-hit }}" = "true"
           ls "$ZIG_GLOBAL_CACHE_DIR/p" | grep -q '^zidl-0.5.4-zig.0.17.1-'
+
+  build-cache:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: ./
+        with:
+          version: '0.17.1'
+          cache-build-key: build-cache-test
+      - name: Build, with the local cache in the shared directory
+        shell: bash
+        working-directory: tests/fixture
+        run: |
+          test "$ZIG_LOCAL_CACHE_DIR" = "$ZIG_GLOBAL_CACHE_DIR"
+          zig build
+          test -d "$ZIG_GLOBAL_CACHE_DIR/o"
+          test ! -e .zig-cache
+
+  build-cache-restored:
+    needs: build-cache
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: zig
+        uses: ./
+        with:
+          version: '0.17.1'
+          cache-build-key: build-cache-test
+          cache-packages: 'false'
+      - name: Check build output came back without the packages
+        shell: bash
+        env:
+          HIT: ${{ steps.zig.outputs.build-cache-hit }}
+        run: |
+          test "$HIT" = "true"
+          test -d "$ZIG_GLOBAL_CACHE_DIR/o"
+          test ! -e "$ZIG_GLOBAL_CACHE_DIR/p"
+
+  build-cache-trimmed:
+    needs: build-cache
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - id: zig
+        uses: ./
+        with:
+          version: '0.17.1'
+          cache-build-key: build-cache-test
+          cache-build-size-limit: '1'
+      - name: Check the oversized build cache was cleared and packages kept
+        env:
+          HIT: ${{ steps.zig.outputs.build-cache-hit }}
+        run: |
+          test "$HIT" = "true"
+          test ! -e "$ZIG_GLOBAL_CACHE_DIR/o"
+          ls "$ZIG_GLOBAL_CACHE_DIR/p" | grep -q '^zidl-0.5.4-zig.0.17.1-'

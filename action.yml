@@ -1,5 +1,5 @@
 name: 'Setup Zig'
-description: 'Install a signature-verified Zig toolchain and cache the packages builds depend on.'
+description: 'Install a signature-verified Zig toolchain and cache the packages and build output Zig builds use.'
 author: 'zz-iot'
 branding:
   icon: 'download'
@@ -31,6 +31,25 @@ inputs:
       their hashes, so builds don't refetch them.
     required: false
     default: 'true'
+  cache-build:
+    description: >-
+      Cache Zig's build output between runs of each job. Points local caches
+      (ZIG_LOCAL_CACHE_DIR) at the global cache directory so every build in
+      the job shares one cache.
+    required: false
+    default: 'true'
+  cache-build-key:
+    description: >-
+      Names the build cache to restore and save. Empty derives one from the
+      workflow, job and matrix values, so each matrix job keeps its own.
+    required: false
+    default: ''
+  cache-build-size-limit:
+    description: >-
+      Size in MiB past which a restored build cache is cleared before the
+      build, so the job saves a fresh one. 0 means no limit.
+    required: false
+    default: '2048'
   fetch:
     description: >-
       Directories (one per line) to run `zig build --fetch` in after the cache
@@ -52,6 +71,9 @@ outputs:
   cache-hit:
     description: 'Whether the toolchain came from the cache.'
     value: ${{ steps.toolchain-cache.outputs.cache-hit == 'true' }}
+  build-cache-hit:
+    description: 'Whether a build cache was restored.'
+    value: ${{ steps.build-size.outputs.restored == 'true' }}
 
 runs:
   using: 'composite'
@@ -62,6 +84,9 @@ runs:
       env:
         INPUT_VERSION: ${{ inputs.version }}
         INPUT_ZON_PATH: ${{ inputs.zon-path }}
+        CACHE_BUILD: ${{ inputs.cache-build }}
+        BUILD_KEY: ${{ inputs.cache-build-key }}
+        MATRIX: ${{ toJSON(matrix) }}
       run: |
         . "$GITHUB_ACTION_PATH/scripts/python.sh"
         out=$(run_python "$GITHUB_ACTION_PATH/scripts/resolve.py" "$INPUT_VERSION" "$INPUT_ZON_PATH" "$RUNNER_OS" "$RUNNER_ARCH")
@@ -70,11 +95,21 @@ runs:
         version=$(printf '%s\n' "$out" | sed -n 's/^version=//p')
         target=$(printf '%s\n' "$out" | sed -n 's/^target=//p')
         echo "install_dir=$RUNNER_TOOL_CACHE/setup-zig/$version/$target" >> "$GITHUB_OUTPUT"
+        global_cache=${ZIG_GLOBAL_CACHE_DIR:-$RUNNER_TEMP/zig-global-cache}
         if [ -z "${ZIG_GLOBAL_CACHE_DIR:-}" ]; then
-          echo "ZIG_GLOBAL_CACHE_DIR=$RUNNER_TEMP/zig-global-cache" >> "$GITHUB_ENV"
-          echo "global_cache=$RUNNER_TEMP/zig-global-cache" >> "$GITHUB_OUTPUT"
-        else
-          echo "global_cache=$ZIG_GLOBAL_CACHE_DIR" >> "$GITHUB_OUTPUT"
+          echo "ZIG_GLOBAL_CACHE_DIR=$global_cache" >> "$GITHUB_ENV"
+        fi
+        echo "global_cache=$global_cache" >> "$GITHUB_OUTPUT"
+        if [ "$CACHE_BUILD" = "true" ]; then
+          if [ -z "${ZIG_LOCAL_CACHE_DIR:-}" ]; then
+            echo "ZIG_LOCAL_CACHE_DIR=$global_cache" >> "$GITHUB_ENV"
+          fi
+          if [ -n "$BUILD_KEY" ]; then
+            scope=$BUILD_KEY
+          else
+            scope=$(run_python "$GITHUB_ACTION_PATH/scripts/build_cache.py" scope "$GITHUB_WORKFLOW" "$GITHUB_JOB" "$MATRIX")
+          fi
+          echo "build_scope=$scope" >> "$GITHUB_OUTPUT"
         fi
 
     - name: Restore Zig toolchain
@@ -129,6 +164,39 @@ runs:
         path: ${{ steps.resolve.outputs.global_cache }}/p
         key: setup-zig-packages-v1-${{ runner.os }}-${{ steps.packages.outputs.key }}
         restore-keys: setup-zig-packages-v1-${{ runner.os }}-
+
+    - name: Restore Zig build cache
+      id: build-cache
+      if: inputs.cache-build == 'true'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        # Top-level entries, so the exclusion applies: a listed directory is
+        # archived whole.
+        path: |
+          ${{ steps.resolve.outputs.global_cache }}/*
+          !${{ steps.resolve.outputs.global_cache }}/p
+        key: setup-zig-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.version }}-${{ steps.resolve.outputs.build_scope }}-${{ github.run_id }}-${{ github.run_attempt }}
+        restore-keys: setup-zig-build-v1-${{ runner.os }}-${{ runner.arch }}-${{ steps.resolve.outputs.version }}-${{ steps.resolve.outputs.build_scope }}-
+
+    - name: Check build cache size
+      id: build-size
+      if: inputs.cache-build == 'true'
+      shell: bash
+      env:
+        DIR: ${{ steps.resolve.outputs.global_cache }}
+        LIMIT: ${{ inputs.cache-build-size-limit }}
+      run: |
+        . "$GITHUB_ACTION_PATH/scripts/python.sh"
+        restored=false
+        for entry in "$DIR"/*; do
+          if [ -e "$entry" ] && [ "$(basename "$entry")" != p ]; then restored=true; fi
+        done
+        echo "restored=$restored" >> "$GITHUB_OUTPUT"
+        if [ "$restored" = true ]; then
+          run_python "$GITHUB_ACTION_PATH/scripts/build_cache.py" trim "$DIR" "$LIMIT"
+        else
+          echo "No build cache restored."
+        fi
 
     - name: Fetch dependencies
       if: inputs.fetch != ''

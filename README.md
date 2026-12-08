@@ -1,7 +1,8 @@
 # setup-zig
 
 A GitHub Action that installs a Zig toolchain, verified against the Zig Software
-Foundation's signing key, and caches the packages your builds depend on.
+Foundation's signing key, and caches the packages and build output your builds
+use.
 
 It is a composite action: shell and Python, with no Node runtime of its own.
 
@@ -37,6 +38,8 @@ substitute another file or an older signed one. `mirror` pins a single mirror
 
 ## Caching
 
+Three caches, each saved at the end of a successful job:
+
 - **Toolchain** (`cache-toolchain`, default on): the unpacked toolchain, per
   version, OS and architecture.
 - **Packages** (`cache-packages`, default on): the global cache's `p/`
@@ -45,12 +48,22 @@ substitute another file or an older signed one. `mirror` pins a single mirror
   changes only when a dependency does. With it restored, `zig build` needs no
   network to resolve dependencies, so hosts like Codeberg being slow or down
   don't fail builds. A miss restores the latest saved set and adds to it.
+- **Build output** (`cache-build`, default on): everything else in the global
+  cache. The action points `ZIG_LOCAL_CACHE_DIR` at the global cache so every
+  build in the job shares it, and each job restores the output its last run
+  saved, so unchanged code isn't recompiled. Each job of each workflow, and
+  each matrix entry, keeps its own cache; `cache-build-key` overrides that
+  name, for example to share one cache between jobs. A restored cache over
+  `cache-build-size-limit` MiB (default 2048) is cleared before the build so
+  the job saves a fresh one; packages are kept.
 
-The action sets `ZIG_GLOBAL_CACHE_DIR` to a directory under the runner's temp
-unless it is already set. Build output (`.zig-cache`, the rest of the global
-cache) is not cached.
+The action sets `ZIG_GLOBAL_CACHE_DIR` to a directory under the runner's temp,
+and `ZIG_LOCAL_CACHE_DIR` to the same directory, unless they are already set.
 
-Caches are saved at the end of a successful job.
+Every run saves a new build cache per job. GitHub evicts the least recently
+used caches once a repository passes its cache quota; with many Zig jobs,
+lower `cache-build-size-limit` or turn `cache-build` off for jobs that gain
+little from it.
 
 ## Fetching with retries
 
@@ -76,6 +89,9 @@ miss this rides out flaky package hosts; on a hit it needs no network.
 | `mirror` | `''` | Download from this mirror, then ziglang.org. |
 | `cache-toolchain` | `true` | Cache the toolchain. |
 | `cache-packages` | `true` | Cache fetched packages. |
+| `cache-build` | `true` | Cache build output per job. |
+| `cache-build-key` | `''` | Build cache name; empty derives one from the workflow, job and matrix. |
+| `cache-build-size-limit` | `2048` | MiB past which a restored build cache is cleared; 0 for no limit. |
 | `fetch` | `''` | Directories to fetch dependencies in. |
 | `fetch-attempts` | `3` | Attempts per `fetch` directory. |
 
@@ -86,6 +102,7 @@ miss this rides out flaky package hosts; on a hit it needs no network.
 | `version` | The Zig version installed. |
 | `zig-dir` | Directory containing `zig`. |
 | `cache-hit` | Whether the toolchain came from the cache. |
+| `build-cache-hit` | Whether a build cache was restored. |
 
 ## Requirements
 
