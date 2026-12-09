@@ -3,6 +3,8 @@
 import base64
 import hashlib
 import os
+import stat
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -228,6 +230,44 @@ class BuildCacheTest(unittest.TestCase):
             self._populate(root)
             self.assertFalse(build_cache.trim(root, 0)[1])
             self.assertEqual(sorted(os.listdir(root)), ["h", "o", "p"])
+
+
+SCRIPTS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "scripts")
+
+
+class InstallMirrorsTest(unittest.TestCase):
+    def _stub(self, root, name, body):
+        path = os.path.join(root, name)
+        with open(path, "w") as f:
+            f.write("#!/usr/bin/env bash\n" + body)
+        os.chmod(path, os.stat(path).st_mode | stat.S_IXUSR)
+
+    def test_crlf_python_output_still_yields_clean_mirror_urls(self):
+        with tempfile.TemporaryDirectory() as root:
+            log = os.path.join(root, "urls")
+            # Python whose stdout uses CRLF, as on Windows.
+            self._stub(root, "python3", "set -o pipefail\n%s \"$@\" | sed 's/$/\\r/'\n" % sys.executable)
+            self._stub(root, "curl", "\n".join([
+                'url=${!#}',
+                'for a in "$@"; do case $a in http*) url=$a;; esac; done',
+                'echo "$url" >> "%s"' % log,
+                'case $url in *community-mirrors.txt) printf "https://a.example/\\nhttps://b.example\\n";; *) exit 22;; esac',
+                "",
+            ]))
+            env = dict(os.environ, PATH=root + os.pathsep + os.environ["PATH"])
+            result = subprocess.run(
+                ["bash", os.path.join(SCRIPTS, "install.sh"), "zig-x.zip",
+                 "https://ziglang.org/download/x/zig-x.zip", os.path.join(root, "out")],
+                env=env, capture_output=True, text=True)
+            self.assertNotEqual(result.returncode, 0)
+            with open(log, newline="") as f:
+                urls = f.read().splitlines()
+            downloads = sorted(u for u in urls if u.endswith("zig-x.zip?source=zz-iot-setup-zig"))
+            self.assertEqual(downloads, [
+                "https://a.example/zig-x.zip?source=zz-iot-setup-zig",
+                "https://b.example/zig-x.zip?source=zz-iot-setup-zig",
+            ])
+            self.assertNotIn("\r", "".join(urls))
 
 
 if __name__ == "__main__":
