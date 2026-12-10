@@ -3,6 +3,7 @@
 import base64
 import hashlib
 import os
+import shlex
 import stat
 import subprocess
 import sys
@@ -246,7 +247,7 @@ class InstallMirrorsTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as root:
             log = os.path.join(root, "urls")
             # Python whose stdout uses CRLF, as on Windows.
-            self._stub(root, "python3", "set -o pipefail\n%s \"$@\" | sed 's/$/\\r/'\n" % sys.executable)
+            self._stub(root, "python3", "set -o pipefail\n%s \"$@\" | awk '{ printf \"%%s\\r\\n\", $0 }'\n" % shlex.quote(sys.executable))
             self._stub(root, "curl", "\n".join([
                 'url=${!#}',
                 'for a in "$@"; do case $a in http*) url=$a;; esac; done',
@@ -261,7 +262,7 @@ class InstallMirrorsTest(unittest.TestCase):
                 env=env, capture_output=True, text=True)
             self.assertNotEqual(result.returncode, 0)
             with open(log, newline="") as f:
-                urls = f.read().splitlines()
+                urls = f.read().rstrip("\n").split("\n")
             downloads = sorted(u for u in urls if u.endswith("zig-x.zip?source=zz-iot-setup-zig"))
             self.assertEqual(downloads, [
                 "https://a.example/zig-x.zip?source=zz-iot-setup-zig",
