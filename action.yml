@@ -89,7 +89,8 @@ runs:
         MATRIX: ${{ toJSON(matrix) }}
       run: |
         . "$GITHUB_ACTION_PATH/scripts/python.sh"
-        out=$(run_python "$GITHUB_ACTION_PATH/scripts/resolve.py" "$INPUT_VERSION" "$INPUT_ZON_PATH" "$RUNNER_OS" "$RUNNER_ARCH")
+        # Windows Python prints CRLF.
+        out=$(run_python "$GITHUB_ACTION_PATH/scripts/resolve.py" "$INPUT_VERSION" "$INPUT_ZON_PATH" "$RUNNER_OS" "$RUNNER_ARCH" | tr -d '\r')
         printf '%s\n' "$out"
         printf '%s\n' "$out" >> "$GITHUB_OUTPUT"
         version=$(printf '%s\n' "$out" | sed -n 's/^version=//p')

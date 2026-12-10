@@ -45,6 +45,8 @@ random.shuffle(lines)
 print("\n".join(lines))')
     count=0
     while IFS= read -r m; do
+      # Windows Python prints CRLF; a kept CR breaks every mirror URL.
+      m=${m%$'\r'}
       [ -n "$m" ] || continue
       [ "$count" -lt "$max_mirrors" ] || break
       candidates+=("${m%/}/$filename?source=$source_tag")
